@@ -21,6 +21,23 @@ jobs:
         run: |
           cat ct2_int8/parts/model.bin.part-* > ct2_int8/model.bin
           python ct2_extract.py --input ct2_int8/model.bin --output-dir hf_model
+      - name: Fix tokenizer_config extra_special_tokens
+        run: |
+          python - << 'PY'
+          import json, pathlib
+          p = pathlib.Path("hf_model/tokenizer_config.json")
+          if p.exists():
+              d = json.loads(p.read_text())
+              est = d.get("extra_special_tokens")
+              if isinstance(est, list):
+                  d["extra_special_tokens"] = {str(t): str(t) for t in est}
+                  p.write_text(json.dumps(d, indent=2))
+                  print("FIXED: extra_special_tokens list -> dict")
+              else:
+                  print("extra_special_tokens already dict or absent")
+          else:
+              print("WARNING: tokenizer_config.json missing in hf_model")
+          PY
       - name: Clone and build llama.cpp
         run: |
           git clone --depth 1 https://github.com/ggerganov/llama.cpp.git
