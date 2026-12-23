@@ -52,7 +52,7 @@ jobs:
         run: |
           python - << 'PY'
           import numpy as np, gguf
-          from gguf import GGUFReader, GGUFWriter, GGUFValueType
+          from gguf import GGUFReader, GGUFWriter, GGUFValueType, GGMLQuantizationType
 
           inp = "model-f16.gguf"
           out = "model-f16-clean.gguf"
@@ -86,7 +86,7 @@ jobs:
                   data[bad] = 0.0
                   fixed_tensors += 1
               data = np.clip(data, -60000.0, 60000.0).astype(np.float16)
-              writer.add_tensor(tensor.name, data, raw_shape=data.shape, raw_dtype=np.float16)
+              writer.add_tensor(tensor.name, data, raw_shape=data.shape, raw_dtype=GGMLQuantizationType.F16)
 
           writer.write_header_to_file()
           writer.write_kv_data_to_file()
