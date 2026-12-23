@@ -1,0 +1,36 @@
+NOTICE
+
+VoxNexus-MT-0.6B
+
+Copyright (c) 2026 CYBERNEXUS TECHNOLOGY PTE. LTD. All Rights Reserved.
+
+This model is licensed under the VoxNexus MT Community License 1.0.
+A copy of the license is provided in the LICENSE file accompanying this model.
+
+Free commercial use is limited to organizations whose annual revenue
+(including affiliates) does not exceed USD 1,000,000, and requires
+registration before first use, either at
+https://voxnexus.ai/community-license/register
+or through the access request form of this model's Hugging Face repository.
+Larger organizations require an Enterprise License: partner@voxnexus.ai
+
+Products and services that make commercial use of this model must display
+"Powered by VoxNexus" as described in Section 5.2 of the license.
+
+VoxNexus is a trademark of CYBERNEXUS TECHNOLOGY PTE. LTD.
+
+This model is derived from T5Gemma 2.
+Gemma is provided under and subject to the Gemma Terms of Use found at gemma.ai/resources/terms.
+A copy of the Gemma Terms of Use is provided in the file GEMMA_TERMS accompanying this model.
+
+Modifications by VoxNexus:
+The original T5Gemma 2 weights have been modified by VoxNexus through
+translation-specific training and language trimming.
+
+------------------------------------------------------------------------
+Derivative Models
+If you create a Derivative Model, add below this line: the derivative
+model's name (which must contain, but not begin with, "VoxNexus"), who
+modified it, the date, and a short description of the modification.
+Mark modified files with a prominent notice.
+------------------------------------------------------------------------

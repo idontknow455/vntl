@@ -1,0 +1,7 @@
+﻿*.gguf
+*.safetensors
+ct2_int8/model.bin
+hf_model/
+venv/
+__pycache__/
+*.pyc
