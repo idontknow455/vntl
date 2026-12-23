@@ -1,0 +1,65 @@
+﻿name: VoxNexus Final Fast CPU Train
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+permissions:
+  contents: write
+
+jobs:
+  train:
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.10'
+      - name: Install CPU-only PyTorch + deps
+        run: |
+          pip install --upgrade pip
+          # CPU-only PyTorch wheel: no 2.5 GB CUDA bloat, faster install
+          pip install torch --extra-index-url https://download.pytorch.org/whl/cpu
+          pip install transformers accelerate datasets sentencepiece safetensors peft sacrebleu sentence-transformers huggingface_hub
+          # Build DeepSpeed with CPU Adam enabled for SIMD-optimized Adam
+          DS_BUILD_CPU_ADAM=1 pip install deepspeed || true
+          # Optional IPEX (falls back silently if unsupported)
+          pip install intel_extension_for_pytorch || true
+          python -c "import torch; print('torch', torch.__version__, 'threads', torch.get_num_threads())"
+      - name: Download previous adapter checkpoint
+        continue-on-error: true
+        uses: actions/download-artifact@v4
+        with:
+          name: voxnexus-final-cpu-adapter
+          path: ./checkpoint
+      - name: Train (fast CPU: IPEX + DeepSpeedCPUAdam + torch.compile max-autotune + frozen encoder)
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          OMP_NUM_THREADS: "4"
+          MKL_NUM_THREADS: "4"
+          KMP_BLOCKTIME: "0"
+          OMP_WAIT_POLICY: "PASSIVE"
+        run: |
+          python train_voxnexus_cpu_fast.py \
+            --time-limit-minutes 290 \
+            --max-steps 2000 \
+            --save-steps 100 \
+            --lr 1e-4 \
+            --lora-r 16 \
+            --lora-alpha 32 \
+            --batch-size 4 \
+            --grad-accum 4 \
+            --micro-tokens 2048 \
+            --train-top-fraction 0.5 \
+            --eval-size 128 \
+            --resume-dir ./checkpoint
+      - name: Upload adapter + benchmark
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: voxnexus-final-cpu-adapter
+          path: |
+            ./checkpoint
+            ./output/benchmark_results.json
+          retention-days: 14
