@@ -48,7 +48,7 @@ jobs:
           sed -i 's/_set_vocab_sentencepiece/_set_vocab_gpt2/g' llama.cpp/conversion/gemma.py
           sed -i 's/raise NotImplementedError("BPE pre-tokenizer was not recognized.*/return "gemma"/' llama.cpp/conversion/base.py
           python llama.cpp/convert_hf_to_gguf.py ./hf_model --outtype f16 --outfile model-f16.gguf
-      - name: Sanitize inf/nan weights
+      - name: Sanitize inf/nan weights (correct GGUF API)
         run: |
           python - << 'PY'
           import numpy as np, gguf
@@ -56,22 +56,19 @@ jobs:
 
           inp = "model-f16.gguf"
           out = "model-f16-clean.gguf"
-
           reader = GGUFReader(inp)
 
-          # Correct way to get architecture in gguf-py:
+          # Correct API: get_field("general.architecture").contents()
           arch_field = reader.get_field("general.architecture")
           if arch_field is None:
               raise SystemExit("model-f16.gguf has no general.architecture field")
-          arch = arch_field.contents()
+          arch = str(arch_field.contents())
 
           writer = GGUFWriter(out, arch)
 
-          # copy metadata fields
+          # Copy metadata fields, preserving array sub_types
           for key, field in reader.fields.items():
-              if key.startswith("GGUF."):
-                  continue
-              if key == "general.architecture":
+              if key.startswith("GGUF.") or key == "general.architecture":
                   continue
               val = field.contents()
               if field.types and field.types[0] == GGUFValueType.ARRAY:
@@ -79,20 +76,17 @@ jobs:
               else:
                   writer.add_key_value(key, val, field.types[0])
 
+          # Sanitize tensors: replace inf/nan with 0, clamp, write back
           fixed_tensors = 0
           for tensor in reader.tensors:
               data = np.asarray(tensor.data, dtype=np.float32)
               bad = ~np.isfinite(data)
               if bad.any():
-                  print(f"SANITIZING {tensor.name}: {bad.sum()} inf/nan -> 0")
+                  print(f"SANITIZING {tensor.name}: {int(bad.sum())} inf/nan -> 0")
                   data[bad] = 0.0
                   fixed_tensors += 1
-              writer.add_tensor(
-                  tensor.name,
-                  data.astype(np.float16),
-                  raw_shape=data.shape,
-                  raw_dtype=np.float16,
-              )
+              data = np.clip(data, -60000.0, 60000.0).astype(np.float16)
+              writer.add_tensor(tensor.name, data, raw_shape=data.shape, raw_dtype=np.float16)
 
           writer.write_header_to_file()
           writer.write_kv_data_to_file()
