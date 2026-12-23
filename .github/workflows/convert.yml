@@ -1,4 +1,4 @@
-﻿name: Convert CT2 to GGUF
+﻿name: Convert CT2 to GGUF (sanitized)
 on:
   workflow_dispatch:
   push:
@@ -19,7 +19,7 @@ jobs:
         run: |
           pip install --upgrade pip
           pip install torch numpy safetensors
-      - name: Reassemble and extract (sanitized)
+      - name: Reassemble and extract
         run: |
           cat ct2_int8/parts/model.bin.part-* > ct2_int8/model.bin
           python ct2_extract.py --input ct2_int8/model.bin --output-dir hf_model
@@ -35,8 +35,6 @@ jobs:
                   d["extra_special_tokens"] = {str(t): str(t) for t in est}
                   p.write_text(json.dumps(d, indent=2))
                   print("FIXED: extra_special_tokens list -> dict")
-          else:
-              print("WARNING: tokenizer_config.json missing in hf_model")
           PY
       - name: Clone and build llama.cpp
         run: |
@@ -45,20 +43,74 @@ jobs:
           if [ -f requirements/requirements-convert_hf_to_gguf.txt ]; then pip install -r requirements/requirements-convert_hf_to_gguf.txt; else pip install -r requirements.txt; fi
           cmake -B build -DGGML_NATIVE=OFF -DLLAMA_CURL=OFF -DCMAKE_BUILD_TYPE=Release
           cmake --build build --target llama-quantize -j $(nproc)
-      - name: Convert and Quantize
+      - name: Convert to GGUF FP16
         run: |
           sed -i 's/_set_vocab_sentencepiece/_set_vocab_gpt2/g' llama.cpp/conversion/gemma.py
           sed -i 's/raise NotImplementedError("BPE pre-tokenizer was not recognized.*/return "gemma"/' llama.cpp/conversion/base.py
           python llama.cpp/convert_hf_to_gguf.py ./hf_model --outtype f16 --outfile model-f16.gguf
-          ./llama.cpp/build/bin/llama-quantize model-f16.gguf VoxNexus-MT-Q4_K_M.gguf Q4_K_M
+      - name: Sanitize inf/nan weights
+        run: |
+          python - << 'PY'
+          import numpy as np, gguf
+          from gguf import GGUFReader, GGUFWriter, GGUFValueType
+
+          inp = "model-f16.gguf"
+          out = "model-f16-clean.gguf"
+
+          reader = GGUFReader(inp)
+
+          # Correct way to get architecture in gguf-py:
+          arch_field = reader.get_field("general.architecture")
+          if arch_field is None:
+              raise SystemExit("model-f16.gguf has no general.architecture field")
+          arch = arch_field.contents()
+
+          writer = GGUFWriter(out, arch)
+
+          # copy metadata fields
+          for key, field in reader.fields.items():
+              if key.startswith("GGUF."):
+                  continue
+              if key == "general.architecture":
+                  continue
+              val = field.contents()
+              if field.types and field.types[0] == GGUFValueType.ARRAY:
+                  writer.add_key_value(key, val, field.types[0], sub_type=field.types[-1])
+              else:
+                  writer.add_key_value(key, val, field.types[0])
+
+          fixed_tensors = 0
+          for tensor in reader.tensors:
+              data = np.asarray(tensor.data, dtype=np.float32)
+              bad = ~np.isfinite(data)
+              if bad.any():
+                  print(f"SANITIZING {tensor.name}: {bad.sum()} inf/nan -> 0")
+                  data[bad] = 0.0
+                  fixed_tensors += 1
+              writer.add_tensor(
+                  tensor.name,
+                  data.astype(np.float16),
+                  raw_shape=data.shape,
+                  raw_dtype=np.float16,
+              )
+
+          writer.write_header_to_file()
+          writer.write_kv_data_to_file()
+          writer.write_tensors_to_file()
+          writer.close()
+          print(f"Sanitized {fixed_tensors} tensors -> {out}")
+          PY
+      - name: Quantize to Q4_K_M
+        run: |
+          ./llama.cpp/build/bin/llama-quantize model-f16-clean.gguf VoxNexus-MT-v2-Q4_K_M.gguf Q4_K_M
       - name: Upload GGUF
         uses: actions/upload-artifact@v4
         with:
           name: VoxNexus-GGUF
-          path: VoxNexus-MT-Q4_K_M.gguf
+          path: VoxNexus-MT-v2-Q4_K_M.gguf
       - name: Release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: v1-${{ github.run_number }}
           name: VoxNexus GGUF
-          files: VoxNexus-MT-Q4_K_M.gguf
+          files: VoxNexus-MT-v2-Q4_K_M.gguf
