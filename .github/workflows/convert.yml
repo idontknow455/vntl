@@ -3,10 +3,8 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
-
 permissions:
   contents: write
-
 jobs:
   convert:
     runs-on: ubuntu-latest
@@ -19,30 +17,30 @@ jobs:
         run: |
           pip install --upgrade pip
           pip install torch numpy safetensors
-      - name: Reassemble model.bin & extract HF weights
+      - name: Reassemble and extract
         run: |
           cat ct2_int8/parts/model.bin.part-* > ct2_int8/model.bin
           python ct2_extract.py --input ct2_int8/model.bin --output-dir hf_model
-      - name: Clone & build llama.cpp quantizer
+      - name: Clone and build llama.cpp
         run: |
           git clone --depth 1 https://github.com/ggerganov/llama.cpp.git
           cd llama.cpp
           if [ -f requirements/requirements-convert_hf_to_gguf.txt ]; then pip install -r requirements/requirements-convert_hf_to_gguf.txt; else pip install -r requirements.txt; fi
           cmake -B build -DGGML_NATIVE=OFF -DLLAMA_CURL=OFF -DCMAKE_BUILD_TYPE=Release
           cmake --build build --target llama-quantize -j $(nproc)
-      - name: Convert to GGUF (F16) & Quantize Q4_K_M
+      - name: Convert and Quantize
         run: |
+          sed -i 's/_set_vocab_sentencepiece/_set_vocab_gpt2/g' llama.cpp/conversion/gemma.py
           python llama.cpp/convert_hf_to_gguf.py ./hf_model --outtype f16 --outfile model-f16.gguf
           ./llama.cpp/build/bin/llama-quantize model-f16.gguf model-Q4_K_M.gguf Q4_K_M
-      - name: Upload Artifact
+      - name: Upload GGUF
         uses: actions/upload-artifact@v4
         with:
           name: VoxNexus-GGUF
           path: model-Q4_K_M.gguf
-      - name: Create Release
+      - name: Release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: v1-${{ github.run_number }}
-          name: VoxNexus GGUF Q4_K_M
+          name: VoxNexus GGUF
           files: model-Q4_K_M.gguf
-          generate_release_notes: false
