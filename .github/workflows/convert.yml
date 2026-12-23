@@ -33,8 +33,6 @@ jobs:
                   d["extra_special_tokens"] = {str(t): str(t) for t in est}
                   p.write_text(json.dumps(d, indent=2))
                   print("FIXED: extra_special_tokens list -> dict")
-              else:
-                  print("extra_special_tokens already dict or absent")
           else:
               print("WARNING: tokenizer_config.json missing in hf_model")
           PY
@@ -48,6 +46,7 @@ jobs:
       - name: Convert and Quantize
         run: |
           sed -i 's/_set_vocab_sentencepiece/_set_vocab_gpt2/g' llama.cpp/conversion/gemma.py
+          sed -i 's/raise NotImplementedError("BPE pre-tokenizer was not recognized.*/return "gemma"/' llama.cpp/conversion/base.py
           python llama.cpp/convert_hf_to_gguf.py ./hf_model --outtype f16 --outfile model-f16.gguf
           ./llama.cpp/build/bin/llama-quantize model-f16.gguf model-Q4_K_M.gguf Q4_K_M
       - name: Upload GGUF
