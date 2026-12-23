@@ -68,10 +68,19 @@ def read_ct2_model(path):
             vars_dict[a] = vars_dict[t]
     return version, spec, vars_dict
 
+def sanitize(arr):
+    arr = np.asarray(arr, dtype=np.float32)
+    arr = np.nan_to_num(arr, nan=0.0, posinf=0.0, neginf=0.0)
+    return np.clip(arr, -60000.0, 60000.0)
+
 def dequantize(name, variables):
     w = variables[name]
     scale = None
-    for cand in [name + "_scale", name[:-7] + "/weight_scale" if name.endswith("/weight") else "", name[:-7] + "/scale" if name.endswith("/weight") else ""]:
+    for cand in [
+        name + "_scale",
+        (name[:-7] + "/weight_scale") if name.endswith("/weight") else "",
+        (name[:-7] + "/scale") if name.endswith("/weight") else ""
+    ]:
         if cand and cand in variables:
             scale = variables[cand]; break
     if scale is not None and w.dtype in (np.int8, np.int16, np.int32):
@@ -79,7 +88,7 @@ def dequantize(name, variables):
         zp = variables.get(name + "_zero_point")
         if zp is not None:
             wf = wf - np.asarray(zp, dtype=np.float32)
-        s = np.asarray(scale, dtype=np.float32)
+        s = sanitize(scale)
         if s.size == 1:
             wf *= float(s.reshape(-1)[0])
         elif s.ndim == 1 and s.shape[0] == wf.shape[0]:
@@ -89,8 +98,8 @@ def dequantize(name, variables):
         else:
             try: wf *= s.reshape(-1, 1)
             except Exception: wf *= float(s.reshape(-1)[0])
-        return wf
-    return w.astype(np.float32)
+        return sanitize(wf)
+    return sanitize(w)
 
 def infer_heads(q_out, kv_out, hidden_size):
     for hd in [256, 128, 64, 32]:
@@ -137,14 +146,11 @@ def main():
     inter_size = deq[ffn_keys[0]].shape[0] if ffn_keys else hidden_size * 4
 
     attn_keys = sorted([k for k in sample_keys if "self_attention/linear_" in k and k.endswith("/weight")])
-    fused = False
     if len(attn_keys) >= 4:
         q_out = deq[attn_keys[0]].shape[0]
         kv_out = deq[attn_keys[1]].shape[0]
-        o_out = deq[attn_keys[3]].shape[0]
         num_heads, num_kv_heads, head_dim = infer_heads(q_out, kv_out, hidden_size)
     elif len(attn_keys) == 2 and deq[attn_keys[1]].shape[0] == hidden_size:
-        fused = True
         total_qkv = deq[attn_keys[0]].shape[0]
         best = None
         for hd in [256, 128, 64]:
@@ -167,7 +173,6 @@ def main():
     hf = {}
     hf["model.embed_tokens.weight"] = deq[emb_key]
 
-    # final norm
     for cand in ["decoder/project/layer_norm/weight", "decoder/layer_norm/weight", "project/layer_norm/weight"]:
         if cand in deq:
             hf["model.norm.weight"] = deq[cand]; break
@@ -176,7 +181,6 @@ def main():
     norms_per_layer_max = 0
     for li in sorted(layers):
         keys = layers[li]
-        # Attention
         aks = sorted([k for k in keys if "self_attention/linear_" in k and k.endswith("/weight")])
         prefix = f"model.layers.{li}.self_attn"
         if len(aks) >= 4:
@@ -186,12 +190,11 @@ def main():
             hf[f"{prefix}.o_proj.weight"] = deq[aks[3]]
         elif len(aks) >= 2:
             w = deq[aks[0]]
-            hf[f"{prefix}.q_proj.weight"] = torch.from_numpy(w[:q_out])
-            hf[f"{prefix}.k_proj.weight"] = torch.from_numpy(w[q_out:q_out+kv_out])
-            hf[f"{prefix}.v_proj.weight"] = torch.from_numpy(w[q_out+kv_out:q_out+2*kv_out])
+            hf[f"{prefix}.q_proj.weight"] = w[:q_out]
+            hf[f"{prefix}.k_proj.weight"] = w[q_out:q_out+kv_out]
+            hf[f"{prefix}.v_proj.weight"] = w[q_out+kv_out:q_out+2*kv_out]
             hf[f"{prefix}.o_proj.weight"] = deq[aks[1]]
 
-        # FFN
         fks = sorted([k for k in keys if "ffn/linear_" in k and k.endswith("/weight")])
         if len(fks) >= 3:
             hf[f"model.layers.{li}.mlp.gate_proj.weight"] = deq[fks[0]]
@@ -201,7 +204,6 @@ def main():
             hf[f"model.layers.{li}.mlp.up_proj.weight"] = deq[fks[0]]
             hf[f"model.layers.{li}.mlp.down_proj.weight"] = deq[fks[1]]
 
-        # Norms
         nks = [k for k in keys if "norm" in k.lower() and k.endswith("/weight")]
         norm_targets = {}
         unclassified_attn, unclassified_ffn = [], []
@@ -235,10 +237,9 @@ def main():
         norms_per_layer_max = max(norms_per_layer_max, len(norm_targets))
         for k, tgt in norm_targets.items():
             t = deq[k]
-            if abs(t.mean()) > 0.5: t = t - 1.0
-            hf[tgt] = t
+            if abs(float(t.mean())) > 0.5: t = t - 1.0
+            hf[tgt] = sanitize(t)
 
-    # Gemma variant detection
     tok_cfg = ""
     for p in ["hf/tokenizer_config.json", "ct2_int8/tokenizer_config.json"]:
         if os.path.exists(p):
@@ -252,10 +253,10 @@ def main():
     else:
         model_type, arch = "gemma", "GemmaForCausalLM"
 
-    # Embedding scale fix
-    emb_t = hf["model.embed_tokens.weight"]
+    emb_t = sanitize(hf["model.embed_tokens.weight"])
     if emb_t.std() > 0.15:
-        hf["model.embed_tokens.weight"] = emb_t / math.sqrt(hidden_size)
+        emb_t = emb_t / math.sqrt(hidden_size)
+    hf["model.embed_tokens.weight"] = sanitize(emb_t)
 
     cfg = {
         "architectures": [arch],
@@ -285,15 +286,23 @@ def main():
 
     os.makedirs(args.output_dir, exist_ok=True)
     out_sd = {}
+    fixed = 0
     for k, v in hf.items():
-        if isinstance(v, np.ndarray): v = torch.from_numpy(v)
-        out_sd[k] = v.to(torch.float16).contiguous()
+        t = torch.from_numpy(sanitize(v)) if isinstance(v, np.ndarray) else v.float()
+        if not torch.isfinite(t).all():
+            fixed += 1
+        t = torch.nan_to_num(t, nan=0.0, posinf=0.0, neginf=0.0)
+        t = torch.clamp(t, -60000.0, 60000.0)
+        out_sd[k] = t.to(torch.float16).contiguous()
+    print(f"Sanitized tensors: {fixed} (all forced finite & clamped)")
     save_file(out_sd, os.path.join(args.output_dir, "model.safetensors"))
+
     for fn in ["tokenizer.json", "tokenizer_config.json", "generation_config.json", "special_tokens_map.json", "GEMMA_TERMS", "NOTICE"]:
         for base in ["hf", "ct2_int8"]:
             p = os.path.join(base, fn)
             if os.path.exists(p):
                 shutil.copy2(p, os.path.join(args.output_dir, fn)); break
+
     with open(os.path.join(args.output_dir, "config.json"), "w") as f:
         json.dump(cfg, f, indent=2)
     print(f"DONE: {len(out_sd)} tensors -> {args.output_dir} ({model_type})")

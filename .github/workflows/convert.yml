@@ -1,4 +1,4 @@
-﻿name: Convert CT2 to GGUF (sanitized)
+﻿name: Convert CT2 to GGUF
 on:
   workflow_dispatch:
   push:
@@ -19,7 +19,7 @@ jobs:
         run: |
           pip install --upgrade pip
           pip install torch numpy safetensors
-      - name: Reassemble and extract
+      - name: Reassemble and extract (sanitized)
         run: |
           cat ct2_int8/parts/model.bin.part-* > ct2_int8/model.bin
           python ct2_extract.py --input ct2_int8/model.bin --output-dir hf_model
@@ -35,6 +35,8 @@ jobs:
                   d["extra_special_tokens"] = {str(t): str(t) for t in est}
                   p.write_text(json.dumps(d, indent=2))
                   print("FIXED: extra_special_tokens list -> dict")
+          else:
+              print("WARNING: tokenizer_config.json missing in hf_model")
           PY
       - name: Clone and build llama.cpp
         run: |
@@ -43,60 +45,20 @@ jobs:
           if [ -f requirements/requirements-convert_hf_to_gguf.txt ]; then pip install -r requirements/requirements-convert_hf_to_gguf.txt; else pip install -r requirements.txt; fi
           cmake -B build -DGGML_NATIVE=OFF -DLLAMA_CURL=OFF -DCMAKE_BUILD_TYPE=Release
           cmake --build build --target llama-quantize -j $(nproc)
-      - name: Convert to GGUF FP16
+      - name: Convert and Quantize
         run: |
           sed -i 's/_set_vocab_sentencepiece/_set_vocab_gpt2/g' llama.cpp/conversion/gemma.py
           sed -i 's/raise NotImplementedError("BPE pre-tokenizer was not recognized.*/return "gemma"/' llama.cpp/conversion/base.py
           python llama.cpp/convert_hf_to_gguf.py ./hf_model --outtype f16 --outfile model-f16.gguf
-      - name: Sanitize weights (replace inf/nan with 0)
-        run: |
-          python - << 'PY'
-          import numpy as np, gguf, sys
-
-          inp = "model-f16.gguf"
-          out = "model-f16-clean.gguf"
-
-          # Load the GGUF
-          reader = gguf.GGUFReader(inp)
-          writer = gguf.GGUFWriter(out, arch=reader.get_arch())
-
-          for field in reader.fields.values():
-              if field.type == gguf.GGUFValueType.STRING:
-                  writer.add_string(field.name, field.value)
-              elif field.type == gguf.GGUFValueType.UINT32:
-                  writer.add_uint32(field.name, field.value)
-              elif field.type == gguf.GGUFValueType.INT32:
-                  writer.add_int32(field.name, field.value)
-              elif field.type == gguf.GGUFValueType.FLOAT32:
-                  writer.add_float32(field.name, field.value)
-              elif field.type == gguf.GGUFValueType.BOOL:
-                  writer.add_bool(field.name, field.value)
-
-          for tensor in reader.tensors:
-              data = tensor.data.astype(np.float32)
-              bad = ~np.isfinite(data)
-              if bad.any():
-                  print(f"SANITIZING {tensor.name}: {bad.sum()} inf/nan values -> 0")
-                  data[bad] = 0.0
-              writer.add_tensor(tensor.name, data.astype(np.float16), raw_dtype=np.float16)
-
-          writer.write_header_to_file()
-          writer.write_kv_data_to_file()
-          writer.write_tensors_to_file()
-          writer.close()
-          print(f"Wrote sanitized GGUF: {out}")
-          PY
-      - name: Quantize (sanitized) to Q4_K_M
-        run: |
-          ./llama.cpp/build/bin/llama-quantize model-f16-clean.gguf VoxNexus-MT-v2-Q4_K_M.gguf Q4_K_M
+          ./llama.cpp/build/bin/llama-quantize model-f16.gguf VoxNexus-MT-Q4_K_M.gguf Q4_K_M
       - name: Upload GGUF
         uses: actions/upload-artifact@v4
         with:
           name: VoxNexus-GGUF
-          path: VoxNexus-MT-v2-Q4_K_M.gguf
+          path: VoxNexus-MT-Q4_K_M.gguf
       - name: Release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: v1-${{ github.run_number }}
           name: VoxNexus GGUF
-          files: VoxNexus-MT-v2-Q4_K_M.gguf
+          files: VoxNexus-MT-Q4_K_M.gguf
